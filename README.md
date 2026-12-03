@@ -45,10 +45,11 @@ This pilot still reads local processed CSVs bundled with the app. It does not ye
 ## Definitions and assumptions
 
 - **Episode key:** INDEX-phase CPT 63280 lines grouped by member `id` + DOB (`db`) + `INDEX_SRVC_DT`. There are 16 eligible episodes.
-- **Index episode (hospital stay):** When POS `21` is present on the surgery date, the index is the contiguous inpatient stay (all claim lines from stay start through discharge). If there is no POS 21 on the surgery date, the index is all surgery-day claims. `INDEX_ALLOWED` is the stay total, not CPT-only.
+- **Index episode (hospital stay):** When POS `21` is present on the surgery date, the index is the contiguous inpatient stay (all claim lines from stay start through discharge). If there is no POS 21 on the surgery date, the index is all surgery-day claims. `INDEX_ALLOWED` is the stay total.
+- **Three cost components:** `INDEX_CPT_ALLOWED` (CPT 63280 lines only), `INDEX_ALLOWED` (full index hospitalization), `POSTOP_ALLOWED` (after discharge). The dashboard shows all three. `TOTAL_ALLOWED = INDEX_ALLOWED + POSTOP_ALLOWED` (CPT is not added again).
 - **Postoperative:** claims with a service date after discharge, within the 30/60/90-day window, and a 2026 process date. Windows are counted from `STAY_END`.
 - **Major events:** after discharge, contiguous POS 21 runs (subsequent inpatient) and POS 22/24 days (outpatient surgery/facility) are flagged as investigation signals, not quality scores. Each event is labeled **Related** or **Unrelated** to the index spine surgery using a deterministic spine/neuro DIAG1 prefix / CPT family list (plus exact index DIAG1 or index CPT match). This is a heuristic for investigation, not clinical adjudication.
-- **Cost:** `COV_ALLW_CONTR_AMT` (allowed amount). `TOTAL_ALLOWED = INDEX_ALLOWED + POSTOP_ALLOWED`. Cost statistics omit denied and zero-allowed amounts.
+- **Cost:** `COV_ALLW_CONTR_AMT` (allowed amount). Cost statistics omit denied and zero-allowed amounts.
 - **Index provider:** `BILL_TIN` is the most common TIN on the CPT index lines. `INDEX_REND_NPI` is the rendering NPI on the highest-allowed CPT index line.
 - **Observation:** `OBS_DAYS` is the latest `PROC_DT` minus discharge (`STAY_END`).
 - **Age groups:** A <18, B 18–25, C 26–40, D 41–55, E 56–64, F 65+.

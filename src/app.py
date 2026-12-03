@@ -141,15 +141,22 @@ tab1, tab2 = st.tabs(["Overview", "Drill Down"])
 # ---------------- Tab 1: Overview ----------------
 with tab1:
     st.subheader(f"Overview — CPT {config.INDEX_CPT}, {window}-day window after discharge")
+    cpt_stat = metrics.cost_stat_series(summary, "INDEX_CPT_ALLOWED")
     index_stat = metrics.cost_stat_series(summary, "INDEX_ALLOWED")
     postop_stat = metrics.cost_stat_series(summary, "POSTOP_ALLOWED")
     total_stat = metrics.cost_stat_series(summary, "TOTAL_ALLOWED")
 
-    c = st.columns(4)
+    c = st.columns(5)
     c[0].metric("Index episodes", len(summary))
-    c[1].metric("Median index stay allowed", fmt_money(index_stat.median()))
-    c[2].metric(f"Median postop allowed ({window}d)", fmt_money(postop_stat.median()))
-    c[3].metric("Median total allowed", fmt_money(total_stat.median()))
+    c[1].metric("Median index CPT (63280)", fmt_money(cpt_stat.median()))
+    c[2].metric("Median index hospitalization", fmt_money(index_stat.median()))
+    c[3].metric(f"Median postop allowed ({window}d)", fmt_money(postop_stat.median()))
+    c[4].metric("Median total allowed", fmt_money(total_stat.median()))
+    st.caption(
+        "Three cost components: Index CPT = CPT 63280 lines only; "
+        "Index hospitalization = full stay; Postoperative = after discharge. "
+        "Total = hospitalization + postoperative (CPT is not added again)."
+    )
 
     stats = metrics.burden_stats(summary)
 
@@ -167,8 +174,8 @@ with tab1:
         f"({stats['n']} episodes with positive allowed; {excluded_postop} excluded from cost statistics)"
     )
 
-    st.markdown("**Index hospitalization vs after-discharge allowed**")
-    split = metrics.stay_vs_postop_split(summary).set_index("Component")[["TOTAL_ALLOWED"]]
+    st.markdown("**Allowed amount by cost component**")
+    split = metrics.cost_component_split(summary).set_index("Component")[["TOTAL_ALLOWED"]]
     st.bar_chart(split)
 
     left, right = st.columns(2)
@@ -217,6 +224,7 @@ with tab1:
 # ---------------- Tab 2: Drill Down ----------------
 with tab2:
     st.subheader("Episode timeline")
+    drill_cpt = metrics.cost_stat_series(summary, "INDEX_CPT_ALLOWED")
     drill_index = metrics.cost_stat_series(summary, "INDEX_ALLOWED")
     drill_postop = metrics.cost_stat_series(summary, "POSTOP_ALLOWED")
     drill_total = metrics.cost_stat_series(summary, "TOTAL_ALLOWED")
@@ -233,11 +241,12 @@ with tab2:
     ep = summary[ep_row].iloc[0]
     ep_idx = summary.index[ep_row][0]
 
-    c = st.columns(4)
-    c[0].metric("Index stay allowed", fmt_money(drill_index.loc[ep_idx]))
-    c[1].metric(f"Postop allowed ({window}d)", fmt_money(drill_postop.loc[ep_idx]))
-    c[2].metric("Total allowed", fmt_money(drill_total.loc[ep_idx]))
-    c[3].metric("Postop claim lines", int(ep["POSTOP_LINES"]))
+    c = st.columns(5)
+    c[0].metric("Index CPT (63280)", fmt_money(drill_cpt.loc[ep_idx]))
+    c[1].metric("Index hospitalization", fmt_money(drill_index.loc[ep_idx]))
+    c[2].metric(f"Postop allowed ({window}d)", fmt_money(drill_postop.loc[ep_idx]))
+    c[3].metric("Total allowed", fmt_money(drill_total.loc[ep_idx]))
+    c[4].metric("Postop claim lines", int(ep["POSTOP_LINES"]))
     stay_label = "inpatient" if bool(ep.get("INPATIENT", True)) else "surgery-day (not inpatient)"
     st.caption(
         f"Billing Organization {ep['BILL_PROV_NM']} · index surgeon NPI {ep['INDEX_REND_NPI']} · "
@@ -297,12 +306,14 @@ with tab2:
     org_eps = summary[summary["BILL_TIN"] == org].copy()
     st.markdown(f"**Index surgeries billed by this organization: {len(org_eps)}**")
     if len(org_eps):
+        org_eps["INDEX_CPT_ALLOWED"] = metrics.cost_stat_series(org_eps, "INDEX_CPT_ALLOWED")
         org_eps["INDEX_ALLOWED"] = metrics.cost_stat_series(org_eps, "INDEX_ALLOWED")
         org_eps["POSTOP_ALLOWED"] = metrics.cost_stat_series(org_eps, "POSTOP_ALLOWED")
         org_eps["TOTAL_ALLOWED"] = metrics.cost_stat_series(org_eps, "TOTAL_ALLOWED")
         cols = [
-            "EPISODE_ID", "INDEX_SRVC_DT", "STAY_END", "INDEX_REND_NPI", "INDEX_ALLOWED", "POSTOP_ALLOWED",
-            "TOTAL_ALLOWED", "POSTOP_LINES", "SUBSEQUENT_INPATIENT_EVENTS", "OUTPATIENT_SURGERY_EVENTS",
+            "EPISODE_ID", "INDEX_SRVC_DT", "STAY_END", "INDEX_REND_NPI",
+            "INDEX_CPT_ALLOWED", "INDEX_ALLOWED", "POSTOP_ALLOWED", "TOTAL_ALLOWED",
+            "POSTOP_LINES", "SUBSEQUENT_INPATIENT_EVENTS", "OUTPATIENT_SURGERY_EVENTS",
             "RELATED_MAJOR_EVENTS", "UNRELATED_MAJOR_EVENTS",
         ]
         show_table(org_eps[[c for c in cols if c in org_eps.columns]])
@@ -323,6 +334,9 @@ with st.expander("Notes"):
         f"- **Index episode:** CPT {config.INDEX_CPT} anchors the case. When POS {config.INPATIENT_POS} is present "
         "on the surgery date, the index is the contiguous inpatient stay (all claim lines from stay start through "
         "discharge). Otherwise the index is the surgery-day claims.\n"
+        "- **Three cost components:** Index CPT allowed = CPT 63280 lines only; Index hospitalization allowed = "
+        "full stay; Postoperative allowed = after discharge. "
+        "Total allowed = hospitalization + postoperative (CPT is not added again).\n"
         f"- **Postoperative:** claims with a service date after discharge, within the {window}-day window, and a "
         "2026 process date.\n"
         "- **Major events:** later POS 21 runs (subsequent inpatient) and POS 22/24 days (outpatient surgery/"

@@ -30,6 +30,8 @@ def cost_eligible_lines(df):
 def cost_stat_series(summary, col="POSTOP_ALLOWED"):
     """Episode amounts used for mean/median/distribution. Ineligible episodes are NaN."""
     s = summary[col].astype(float)
+    if col == "INDEX_CPT_ALLOWED":
+        return s.where(s > 0)
     if col == "INDEX_ALLOWED":
         if "INDEX_PAID_LINES" in summary.columns:
             return s.where(summary["INDEX_PAID_LINES"] > 0)
@@ -116,16 +118,27 @@ def burden_stats(summary, col="POSTOP_ALLOWED"):
 
 def _group_episodes(summary, by):
     stats = summary.copy()
-    for col in ["INDEX_ALLOWED", "POSTOP_ALLOWED", "TOTAL_ALLOWED"]:
-        stats[col] = cost_stat_series(summary, col)
+    for col in ["INDEX_CPT_ALLOWED", "INDEX_ALLOWED", "POSTOP_ALLOWED", "TOTAL_ALLOWED"]:
+        if col in summary.columns:
+            stats[col] = cost_stat_series(summary, col)
     g = stats.groupby(by, dropna=False)
-    return pd.DataFrame({
+    out = {
         "EPISODES": g.size(),
         "MEDIAN_INDEX_ALLOWED": g["INDEX_ALLOWED"].median(),
         "MEDIAN_POSTOP_ALLOWED": g["POSTOP_ALLOWED"].median(),
         "MEDIAN_TOTAL_ALLOWED": g["TOTAL_ALLOWED"].median(),
         "MEDIAN_POSTOP_LINES": g["POSTOP_LINES"].median(),
-    }).reset_index()
+    }
+    if "INDEX_CPT_ALLOWED" in stats.columns:
+        out["MEDIAN_INDEX_CPT_ALLOWED"] = g["INDEX_CPT_ALLOWED"].median()
+    df = pd.DataFrame(out).reset_index()
+    # Keep CPT median next to stay median when present.
+    if "MEDIAN_INDEX_CPT_ALLOWED" in df.columns:
+        cols = [c for c in df.columns if c != "MEDIAN_INDEX_CPT_ALLOWED"]
+        insert_at = cols.index("MEDIAN_INDEX_ALLOWED")
+        cols = cols[:insert_at] + ["MEDIAN_INDEX_CPT_ALLOWED"] + cols[insert_at:]
+        df = df[cols]
+    return df
 
 
 def by_age_group(summary):
@@ -232,18 +245,30 @@ def window_sensitivity(episodes, followup, sameday, low_pct=25, high_pct=75):
     return out
 
 
-def stay_vs_postop_split(summary):
+def cost_component_split(summary):
+    """Three distinct allowed-cost components: CPT, hospitalization stay, postop."""
+    cpt_stat = cost_stat_series(summary, "INDEX_CPT_ALLOWED")
     index_stat = cost_stat_series(summary, "INDEX_ALLOWED")
     postop_stat = cost_stat_series(summary, "POSTOP_ALLOWED")
     return pd.DataFrame({
-        "Component": ["Index hospitalization", "After discharge"],
-        "EPISODES_WITH_DOLLARS": [int(index_stat.notna().sum()), int(postop_stat.notna().sum())],
-        "MEDIAN_ALLOWED": [index_stat.median(), postop_stat.median()],
+        "Component": ["Index CPT (63280)", "Index hospitalization", "After discharge"],
+        "EPISODES_WITH_DOLLARS": [
+            int(cpt_stat.notna().sum()),
+            int(index_stat.notna().sum()),
+            int(postop_stat.notna().sum()),
+        ],
+        "MEDIAN_ALLOWED": [cpt_stat.median(), index_stat.median(), postop_stat.median()],
         "TOTAL_ALLOWED": [
+            summary.loc[cpt_stat.notna(), "INDEX_CPT_ALLOWED"].sum(),
             summary.loc[index_stat.notna(), "INDEX_ALLOWED"].sum(),
             summary.loc[postop_stat.notna(), "POSTOP_ALLOWED"].sum(),
         ],
     })
+
+
+def stay_vs_postop_split(summary):
+    """Backward-compatible alias for the three-component cost breakdown."""
+    return cost_component_split(summary)
 
 
 def major_event_summary(events):

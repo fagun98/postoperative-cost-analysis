@@ -59,6 +59,30 @@ def test_cost_stats_exclude_denied_and_zero(built):
     assert stats["median"] > 192
 
 
+def test_three_cost_components_include_cpt(built):
+    _, o = built
+    ep = o["index_episodes"].set_index("EPISODE_ID")
+    s = episodes.episode_summary(o["index_episodes"], o["followup_claims"], o["sameday_claims"], 90)
+    assert "INDEX_CPT_ALLOWED" in s.columns
+
+    # E001: CPT-only is less than full stay (stay includes non-CPT lines).
+    assert ep.loc["E001", "INDEX_CPT_ALLOWED"] == pytest.approx(7588.46)
+    assert ep.loc["E001", "INDEX_ALLOWED"] == pytest.approx(8440.05)
+    assert ep.loc["E001", "INDEX_CPT_ALLOWED"] < ep.loc["E001", "INDEX_ALLOWED"]
+
+    cpt_stat = metrics.cost_stat_series(s, "INDEX_CPT_ALLOWED")
+    assert cpt_stat.isna().sum() == int((s["INDEX_CPT_ALLOWED"] <= 0).sum())
+    assert (cpt_stat.dropna() > 0).all()
+
+    split = metrics.cost_component_split(s)
+    assert list(split["Component"]) == [
+        "Index CPT (63280)", "Index hospitalization", "After discharge",
+    ]
+    assert len(split) == 3
+    age = metrics.by_age_group(s)
+    assert "MEDIAN_INDEX_CPT_ALLOWED" in age.columns
+
+
 def test_cohorts_cover_each_eligible_episode_once(built):
     _, o = built
     s = episodes.episode_summary(o["index_episodes"], o["followup_claims"], o["sameday_claims"], 90)
