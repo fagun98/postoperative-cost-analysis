@@ -85,6 +85,17 @@ data = load()
 episodes = data["index_episodes"]
 followup = data["followup_claims"]
 sameday = data.get("sameday_claims", followup.iloc[0:0].copy())
+preservice_consults = data.get("preservice_consults", pd.DataFrame())
+_pre_cols = [
+    "EPISODE_ID", "PRESERVICE_CONSULT_COUNT", "PRESERVICE_OTHER_SURGEON_COUNT",
+    "PRESERVICE_MULTI_SURGEON",
+]
+_stored_summary = data.get("episode_summary")
+_preservice_lookup = (
+    _stored_summary[_pre_cols].drop_duplicates("EPISODE_ID")
+    if _stored_summary is not None and "PRESERVICE_CONSULT_COUNT" in getattr(_stored_summary, "columns", [])
+    else pd.DataFrame(columns=_pre_cols)
+)
 
 # ---------------- Sidebar ----------------
 sb = st.sidebar
@@ -113,6 +124,18 @@ exclude_conflict = sb.checkbox("Exclude episodes with identity conflicts", value
 exclude_denied_index = sb.checkbox("Exclude episodes with no eligible index stay dollars", value=False)
 
 summary = episode_summary(episodes, followup, sameday, window)
+if len(_preservice_lookup):
+    summary = summary.drop(columns=[c for c in _pre_cols if c != "EPISODE_ID" and c in summary.columns],
+                           errors="ignore")
+    summary = summary.merge(_preservice_lookup, on="EPISODE_ID", how="left")
+for _c in ["PRESERVICE_CONSULT_COUNT", "PRESERVICE_OTHER_SURGEON_COUNT"]:
+    if _c not in summary.columns:
+        summary[_c] = 0
+    summary[_c] = summary[_c].fillna(0).astype(int)
+if "PRESERVICE_MULTI_SURGEON" not in summary.columns:
+    summary["PRESERVICE_MULTI_SURGEON"] = summary["PRESERVICE_OTHER_SURGEON_COUNT"] >= 1
+else:
+    summary["PRESERVICE_MULTI_SURGEON"] = summary["PRESERVICE_MULTI_SURGEON"].fillna(False).astype(bool)
 mask = pd.Series(True, index=summary.index)
 if ages:
     mask &= summary["AGE_GROUP"].isin(ages)
@@ -221,6 +244,31 @@ with tab1:
     st.markdown("**By index diagnosis**")
     show_table(metrics.by_index_diag(summary))
 
+    st.markdown("---")
+    st.markdown("**Pre-service office consultations** (180 days before admission)")
+    st.caption(
+        "One consultation = one doctor meeting (service date + rendering NPI) with office E&M CPT "
+        "99202-99205 / 99212-99215 and POS 02/2/10/11/19/22, surgery-related DIAG1 only. "
+        "Other surgeons are distinct rendering NPIs excluding the index surgeon and the index BILL_TIN."
+    )
+    pre_stats = metrics.preservice_overview(summary)
+    pc = st.columns(4)
+    pc[0].metric("Median consult count", f"{pre_stats['median_consults']:.0f}" if pd.notna(pre_stats["median_consults"]) else "n/a")
+    pc[1].metric("Median other-surgeon count", f"{pre_stats['median_other_surgeons']:.0f}" if pd.notna(pre_stats["median_other_surgeons"]) else "n/a")
+    pc[2].metric("% with ≥1 other surgeon", f"{100 * pre_stats['share_other_surgeon']:.0f}%")
+    pc[3].metric("Episodes in view", pre_stats["n"])
+    if pre_stats["all_zero"]:
+        st.warning(config.PRESERVICE_DATA_CAVEAT)
+
+    left, right = st.columns(2)
+    with left:
+        st.markdown("**Episodes by pre-service consult count**")
+        dist = metrics.consult_count_distribution(summary)
+        st.bar_chart(dist, x="CONSULT_BUCKET", y="EPISODES")
+    with right:
+        st.markdown("**Median postop allowed by consult-count bucket**")
+        show_table(metrics.postop_by_consult_bucket(summary))
+
 # ---------------- Tab 2: Drill Down ----------------
 with tab2:
     st.subheader("Episode timeline")
@@ -254,6 +302,26 @@ with tab2:
         f"stay {pd.Timestamp(ep['STAY_START']):%Y-%m-%d} to {pd.Timestamp(ep['STAY_END']):%Y-%m-%d} "
         f"({stay_label}, LOS {int(ep['LOS_DAYS'])} days)"
     )
+
+    pc = st.columns(2)
+    pc[0].metric("Pre-service consults (180d)", int(ep.get("PRESERVICE_CONSULT_COUNT", 0)))
+    pc[1].metric("Other surgeons/orgs", int(ep.get("PRESERVICE_OTHER_SURGEON_COUNT", 0)))
+    if int(ep.get("PRESERVICE_CONSULT_COUNT", 0)) == 0 and metrics.preservice_overview(summary)["all_zero"]:
+        st.caption(config.PRESERVICE_DATA_CAVEAT)
+
+    st.markdown("**Pre-service office meetings** (before STAY_START)")
+    ep_meetings = (
+        preservice_consults[preservice_consults["EPISODE_ID"] == ep_id]
+        if len(preservice_consults) else preservice_consults
+    )
+    if ep_meetings is None or ep_meetings.empty:
+        st.info("No pre-admission office E&M meetings for this episode in the current extract.")
+    else:
+        meet_cols = [
+            "SRVC_STRT_DT", "DAYS_BEFORE_ADMISSION", "PROC_CD", "PLSRV_CD", "REND_NPI",
+            "BILL_TIN", "DIAG1_CD", "DIAG1_DESC", "IS_OTHER_SURGEON",
+        ]
+        show_table(ep_meetings[[c for c in meet_cols if c in ep_meetings.columns]])
 
     ep_events = ev[ev["EPISODE_ID"] == ep_id] if len(ev) else ev
     st.markdown("**Major follow-up events after discharge**")
@@ -343,5 +411,11 @@ with st.expander("Notes"):
         "facility) are flagged for review. **Related / Unrelated** uses a deterministic spine/neuro DIAG1 prefix "
         "and CPT family list plus exact index DIAG1 / index CPT match. This is not clinical adjudication.\n"
         "- **Cost statistics** omit denied claims and claims with zero allowed amount. Those claims are still "
-        "counted separately."
+        "counted separately.\n"
+        "- **Pre-service consults:** office E&M (CPT 99202-99205 / 99212-99215; POS 02/2/10/11/19/22) in "
+        f"[STAY_START − {config.PRESERVICE_LOOKBACK_DAYS} days, STAY_START), surgery-related DIAG1 only. "
+        "One meeting = distinct (service date, rendering NPI). Other surgeons exclude INDEX_REND_NPI and the "
+        "index BILL_TIN. Post-index office visits are not treated as pre-service.\n"
+        f"- **Pre-service data caveat:** {config.PRESERVICE_DATA_CAVEAT}\n"
+        "- **Backup branch:** `backup/main-2026-12-09` captures main before this feature landed."
     )

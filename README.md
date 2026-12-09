@@ -32,13 +32,15 @@ This pilot still reads local processed CSVs bundled with the app. It does not ye
 | Path | Purpose |
 |---|---|
 | `data/raw/data.csv` | Unmodified copy of the supplied `data.csv` (2,658 rows × 38 cols) |
-| `src/config.py` | Study window, CPT, follow-up windows, age groups, column lists |
+| `data/raw/preservice_office_consults.csv` | Office E&M extract from `consultation office 180days pr` (CSV for deploy without openpyxl) |
+| `src/config.py` | Study window, CPT, follow-up windows, age groups, pre-service codes |
 | `src/preprocess.py` | Text-safe load, type parsing, quality checks, renames/derived columns |
 | `src/episodes.py` | Stay-based index episodes, post-discharge follow-up, major events, CSV I/O |
+| `src/preservice.py` | Pre-admission office consult filter, meetings, other-surgeon counts |
 | `src/metrics.py` | Descriptive aggregations, cohorts, thresholds, window sensitivity |
 | `src/app.py` | Two-tab dashboard (Overview, Drill Down), native Streamlit components only |
 | `scripts/validate_sample_stays.py` | Builds the E001–E010 stay / event summary table |
-| `data/processed/` | `claims_clean`, `index_episodes`, `index_stay_claims`, `followup_claims`, `major_events`, `episode_summary`, `data_quality_report` |
+| `data/processed/` | `claims_clean`, `index_episodes`, `index_stay_claims`, `followup_claims`, `major_events`, `preservice_consults`, `episode_summary`, `data_quality_report` |
 | `app.yaml` | Databricks Apps start command and Streamlit proxy env |
 | `requirements.txt` | Runtime deps for Databricks Apps deploy |
 
@@ -53,13 +55,16 @@ This pilot still reads local processed CSVs bundled with the app. It does not ye
 - **Index provider:** `BILL_TIN` is the most common TIN on the CPT index lines. `INDEX_REND_NPI` is the rendering NPI on the highest-allowed CPT index line.
 - **Observation:** `OBS_DAYS` is the latest `PROC_DT` minus discharge (`STAY_END`).
 - **Age groups:** A <18, B 18–25, C 26–40, D 41–55, E 56–64, F 65+.
+- **Pre-service consults (16 pilot episodes):** office E&M CPT `99202-99205` / `99212-99215` with POS `02`,`2`,`10`,`11`,`19`,`22` in `[STAY_START − 180 days, STAY_START)`. Surgery-related DIAG1 only (exact index DIAG1 or the spine/neuro family in `config`). One consultation = distinct `(service date, REND_NPI)`. Other surgeons = distinct `REND_NPI` excluding `INDEX_REND_NPI` and meetings billed under the index `BILL_TIN`. Post-index office visits are not counted as pre-service.
 - `rec` is removed from processed tables but kept in `data_quality_report.csv` for tracing. `DIAG2_CD`–`DIAG10_CD` are dropped from processed tables.
+- **Backup:** `backup/main-2026-12-09` is a snapshot of `main` before pre-service metrics landed.
 
 ## Data findings to be aware of
 
 - **Member IDs were truncated in the source workbook itself.** The `id` values in `docs/data.xlsx` (local only) match `data.csv`. Three ids each carry two different DOBs and are split by DOB (`IDENTITY_CONFLICT`).
 - Cost statistics exclude denied claims and zero-allowed amounts. Episodes with no eligible index-stay dollars can also be filtered out in the dashboard.
 - 327 lines are candidate duplicates and 17 negative lines look like reversals of an earlier line. Both are flagged, not removed.
+- **Pre-service extract gap:** the current office sheet (including `all pre service data`) has no office E&M rows with `SRVC_STRT_DT` before `STAY_START` for the 16 pilot episodes under John’s CPT/POS filter. Dashboard metrics are therefore zero until a corrected pre-admission extract is supplied.
 
 ## Open questions
 

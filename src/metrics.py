@@ -284,3 +284,72 @@ def major_event_summary(events):
         "TOTAL_ALLOWED": g["ALLOWED"].sum(),
         "MEDIAN_ALLOWED": g["ALLOWED"].median(),
     }).reset_index().sort_values(["RELATEDNESS", "TOTAL_ALLOWED"], ascending=[True, False], ignore_index=True)
+
+
+CONSULT_BUCKETS = ["0", "1", "2+"]
+
+
+def consult_count_bucket(n):
+    n = int(n) if pd.notna(n) else 0
+    if n <= 0:
+        return "0"
+    if n == 1:
+        return "1"
+    return "2+"
+
+
+def preservice_overview(summary):
+    """Population stats for pre-admission office consults among selected episodes."""
+    if summary is None or summary.empty or "PRESERVICE_CONSULT_COUNT" not in summary.columns:
+        return {
+            "n": 0,
+            "median_consults": float("nan"),
+            "median_other_surgeons": float("nan"),
+            "share_other_surgeon": 0.0,
+            "all_zero": True,
+        }
+    consults = summary["PRESERVICE_CONSULT_COUNT"].fillna(0).astype(int)
+    others = summary["PRESERVICE_OTHER_SURGEON_COUNT"].fillna(0).astype(int)
+    multi = summary["PRESERVICE_MULTI_SURGEON"].fillna(False).astype(bool) if (
+        "PRESERVICE_MULTI_SURGEON" in summary.columns) else (others >= 1)
+    return {
+        "n": len(summary),
+        "median_consults": float(consults.median()),
+        "median_other_surgeons": float(others.median()),
+        "share_other_surgeon": float(multi.mean()),
+        "all_zero": bool((consults == 0).all()),
+    }
+
+
+def consult_count_distribution(summary):
+    """Episode counts by consult-count bucket (0 / 1 / 2+)."""
+    cols = ["CONSULT_BUCKET", "EPISODES"]
+    if summary is None or summary.empty or "PRESERVICE_CONSULT_COUNT" not in summary.columns:
+        return pd.DataFrame({"CONSULT_BUCKET": CONSULT_BUCKETS, "EPISODES": [0, 0, 0]})
+    buckets = summary["PRESERVICE_CONSULT_COUNT"].map(consult_count_bucket)
+    counts = buckets.value_counts().reindex(CONSULT_BUCKETS, fill_value=0).astype(int)
+    return pd.DataFrame({
+        "CONSULT_BUCKET": pd.Categorical(CONSULT_BUCKETS, categories=CONSULT_BUCKETS, ordered=True),
+        "EPISODES": counts.to_numpy(),
+    })
+
+
+def postop_by_consult_bucket(summary):
+    """Median postoperative allowed by pre-service consult-count bucket."""
+    cols = ["CONSULT_BUCKET", "EPISODES", "MEDIAN_POSTOP_ALLOWED"]
+    if summary is None or summary.empty or "PRESERVICE_CONSULT_COUNT" not in summary.columns:
+        return pd.DataFrame(columns=cols)
+    df = summary.copy()
+    df["CONSULT_BUCKET"] = pd.Categorical(
+        df["PRESERVICE_CONSULT_COUNT"].map(consult_count_bucket),
+        categories=CONSULT_BUCKETS,
+        ordered=True,
+    )
+    df["POSTOP_STAT"] = cost_stat_series(df, "POSTOP_ALLOWED")
+    g = df.groupby("CONSULT_BUCKET", observed=False)
+    out = pd.DataFrame({
+        "EPISODES": g.size(),
+        "MEDIAN_POSTOP_ALLOWED": g["POSTOP_STAT"].median(),
+    }).reindex(CONSULT_BUCKETS).rename_axis("CONSULT_BUCKET").reset_index()
+    out["EPISODES"] = out["EPISODES"].fillna(0).astype(int)
+    return out[cols]

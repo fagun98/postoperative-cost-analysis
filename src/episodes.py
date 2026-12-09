@@ -320,10 +320,17 @@ def episode_summary(episodes, followup, sameday, window=config.DEFAULT_WINDOW):
 
 
 def build_all(claims, report):
+    from src import preservice
+
     episodes = build_index_episodes(claims)
     followup, sameday, excluded, index_stay = attach_followup(claims, episodes)
     summary = episode_summary(episodes, followup, sameday)
     major_events = build_major_events(followup, episodes=episodes)
+    pre = preservice.build_preservice(episodes)
+    summary = summary.merge(pre["preservice_summary"], on="EPISODE_ID", how="left")
+    for col in ["PRESERVICE_CONSULT_COUNT", "PRESERVICE_OTHER_SURGEON_COUNT"]:
+        summary[col] = summary[col].fillna(0).astype(int)
+    summary["PRESERVICE_MULTI_SURGEON"] = summary["PRESERVICE_MULTI_SURGEON"].fillna(False).astype(bool)
 
     extra = [report]
     if len(excluded):
@@ -362,6 +369,7 @@ def build_all(claims, report):
         "followup_claims": followup,
         "sameday_claims": sameday,
         "major_events": major_events,
+        "preservice_consults": pre["preservice_consults"],
         "episode_summary": summary,
         "data_quality_report": pd.concat([e for e in extra if len(e)], ignore_index=True),
     }
@@ -380,16 +388,18 @@ def write_outputs(outputs, out_dir=config.PROCESSED_DIR):
 def read_outputs(out_dir=config.PROCESSED_DIR):
     """Read processed CSVs back with identifiers as text and dates parsed."""
     text_cols = {c: "string" for c in ["id", "PERSON_KEY", "BILL_TIN", "BILL_NPI", "BILL_MPIN", "REND_NPI",
-                                       "INDEX_REND_NPI", "INDEX_REND_NPIS", "PROC_CD", "PLSRV_CD", "DIAG1_CD",
-                                       "INDEX_DIAG1_CD", "INDEX_CPT", "EPISODE_ID", "EVENT_TYPE",
-                                       "TOP_PROC_CD", "TOP_DIAG1_CD", "RELATEDNESS", "RELATEDNESS_REASON"]}
+                                       "INDEX_REND_NPI", "INDEX_REND_NPIS", "INDEX_BILL_TIN", "PROC_CD",
+                                       "PLSRV_CD", "DIAG1_CD", "INDEX_DIAG1_CD", "INDEX_CPT", "EPISODE_ID",
+                                       "EVENT_TYPE", "TOP_PROC_CD", "TOP_DIAG1_CD", "RELATEDNESS",
+                                       "RELATEDNESS_REASON"]}
     dates = ["INDEX_SRVC_DT", "SRVC_STRT_DT", "SRVC_END_DT", "PROC_DT", "db",
              "STAY_START", "STAY_END", "START_DT", "END_DT"]
     result = {}
     names = ["index_episodes", "index_stay_claims", "followup_claims", "sameday_claims",
-             "major_events", "episode_summary", "data_quality_report"]
+             "major_events", "preservice_consults", "episode_summary", "data_quality_report"]
     bool_cols = ["INPATIENT", "INDEX_ALL_DENIED", "INDEX_MULTI_TIN", "IDENTITY_CONFLICT",
-                 "RELATED_TO_INDEX", "COMPLETE_30", "COMPLETE_60", "COMPLETE_90", "COMPLETE_FOLLOWUP"]
+                 "RELATED_TO_INDEX", "COMPLETE_30", "COMPLETE_60", "COMPLETE_90", "COMPLETE_FOLLOWUP",
+                 "PRESERVICE_MULTI_SURGEON", "IS_OTHER_SURGEON"]
     for name in names:
         path = out_dir / f"{name}.csv"
         if not path.exists():

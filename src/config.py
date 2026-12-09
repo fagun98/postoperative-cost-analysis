@@ -5,6 +5,7 @@ import pandas as pd
 
 ROOT = Path(__file__).resolve().parent.parent
 RAW_CSV = ROOT / "data" / "raw" / "data.csv"
+PRESERVICE_OFFICE_CSV = ROOT / "data" / "raw" / "preservice_office_consults.csv"
 PROCESSED_DIR = ROOT / "data" / "processed"
 
 EXPECTED_ROWS = 2658
@@ -47,6 +48,19 @@ RELATED_PROC_CODES = frozenset({
 WINDOWS = [30, 60, 90]
 DEFAULT_WINDOW = 90
 DAY_BUCKETS = [(1, 30, "0-30"), (31, 60, "31-60"), (61, 90, "61-90")]
+
+# Pre-service office E&M consults in the 180 days before index admission (STAY_START).
+PRESERVICE_LOOKBACK_DAYS = 180
+PRESERVICE_EM_CPTS = frozenset({
+    "99202", "99203", "99204", "99205",
+    "99212", "99213", "99214", "99215",
+})
+PRESERVICE_POS_CODES = frozenset({"02", "2", "10", "11", "19", "22"})
+PRESERVICE_DATA_CAVEAT = (
+    "The current pre-service office extract has no office E&M visits in the 180 days "
+    "before STAY_START for the 16 pilot episodes. Metrics will be zero until a corrected "
+    "pre-admission extract is supplied."
+)
 
 DATE_COLS = ["INDEX_SRVC_DT", "SRVC_STRT_DT", "SRVC_END_DT", "PROC_DT", "db"]
 MONEY_COLS = ["CHRG_AMT", "COV_ALLW_CONTR_AMT", "NET_PD_AMT", "COINS_AMT", "COPAY_AMT", "DED_AMT"]
