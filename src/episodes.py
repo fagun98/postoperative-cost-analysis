@@ -327,6 +327,7 @@ def build_all(claims, report):
     summary = episode_summary(episodes, followup, sameday)
     major_events = build_major_events(followup, episodes=episodes)
     pre = preservice.build_preservice(episodes)
+    episode_visits = preservice.build_episode_visits(episodes)
     summary = summary.merge(pre["preservice_summary"], on="EPISODE_ID", how="left")
     for col in ["PRESERVICE_CONSULT_COUNT", "PRESERVICE_OTHER_SURGEON_COUNT"]:
         summary[col] = summary[col].fillna(0).astype(int)
@@ -370,6 +371,7 @@ def build_all(claims, report):
         "sameday_claims": sameday,
         "major_events": major_events,
         "preservice_consults": pre["preservice_consults"],
+        "episode_visits": episode_visits,
         "episode_summary": summary,
         "data_quality_report": pd.concat([e for e in extra if len(e)], ignore_index=True),
     }
@@ -380,7 +382,7 @@ def write_outputs(outputs, out_dir=config.PROCESSED_DIR):
     for name, df in outputs.items():
         if name != "data_quality_report":
             df = df.drop(columns=["rec"], errors="ignore")
-        money = [c for c in df.columns if c in config.MONEY_COLS or c.endswith("_ALLOWED")]
+        money = [c for c in df.columns if c in config.MONEY_COLS or c.endswith("_ALLOWED") or c == "ALLOWED"]
         df = df.assign(**{c: df[c].round(2) for c in money})
         df.to_csv(out_dir / f"{name}.csv", index=False, date_format="%Y-%m-%d")
 
@@ -396,10 +398,11 @@ def read_outputs(out_dir=config.PROCESSED_DIR):
              "STAY_START", "STAY_END", "START_DT", "END_DT"]
     result = {}
     names = ["index_episodes", "index_stay_claims", "followup_claims", "sameday_claims",
-             "major_events", "preservice_consults", "episode_summary", "data_quality_report"]
+             "major_events", "preservice_consults", "episode_visits", "episode_summary",
+             "data_quality_report"]
     bool_cols = ["INPATIENT", "INDEX_ALL_DENIED", "INDEX_MULTI_TIN", "IDENTITY_CONFLICT",
                  "RELATED_TO_INDEX", "COMPLETE_30", "COMPLETE_60", "COMPLETE_90", "COMPLETE_FOLLOWUP",
-                 "PRESERVICE_MULTI_SURGEON", "IS_OTHER_SURGEON"]
+                 "PRESERVICE_MULTI_SURGEON", "IS_OTHER_SURGEON", "OFFICE_EM", "RELATED", "IS_GREEN"]
     for name in names:
         path = out_dir / f"{name}.csv"
         if not path.exists():

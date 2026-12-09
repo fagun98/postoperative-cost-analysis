@@ -6,6 +6,7 @@ import pandas as pd
 ROOT = Path(__file__).resolve().parent.parent
 RAW_CSV = ROOT / "data" / "raw" / "data.csv"
 PRESERVICE_OFFICE_CSV = ROOT / "data" / "raw" / "preservice_office_consults.csv"
+PRESERVICE_ALL_CSV = ROOT / "data" / "raw" / "preservice_all_visits.csv"
 PROCESSED_DIR = ROOT / "data" / "processed"
 
 EXPECTED_ROWS = 2658

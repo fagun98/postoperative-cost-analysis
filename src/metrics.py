@@ -334,6 +334,59 @@ def consult_count_distribution(summary):
     })
 
 
+def _flag_series(s):
+    """True/False flags from bool columns or the strings written to CSV."""
+    if s is None:
+        return pd.Series(dtype=bool)
+    if pd.api.types.is_bool_dtype(s):
+        return s.fillna(False)
+    return s.map(lambda v: str(v).strip().lower() in {"true", "1"}).fillna(False).astype(bool)
+
+
+def episode_visit_summary(visits):
+    """Per-episode visit counts, including green office meetings (date + NPI)."""
+    cols = ["EPISODE_ID", "TOTAL_VISITS", "GREEN_VISITS", "GREEN_OFFICE_MEETINGS", "GREEN_NPIS"]
+    if visits is None or visits.empty:
+        return pd.DataFrame(columns=cols)
+    rows = []
+    for ep_id, g in visits.groupby("EPISODE_ID", sort=True):
+        green = g[_flag_series(g["IS_GREEN"])]
+        office_green = g[_flag_series(g["OFFICE_EM"]) & _flag_series(g["IS_GREEN"])]
+        meetings = office_green.drop_duplicates(["SRVC_STRT_DT", "REND_NPI"])
+        rows.append({
+            "EPISODE_ID": ep_id,
+            "TOTAL_VISITS": int(len(g)),
+            "GREEN_VISITS": int(len(green)),
+            "GREEN_OFFICE_MEETINGS": int(len(meetings)),
+            "GREEN_NPIS": int(green["REND_NPI"].nunique(dropna=True)),
+        })
+    return pd.DataFrame(rows)[cols]
+
+
+def outside_office_meetings(visits):
+    """John's office E&M filter plus green (related, other provider), one row per episode.
+
+    Meetings are distinct (service date, rendering NPI). These are after-surgery
+    visits in the extract, not pre-admission consults.
+    """
+    cols = ["EPISODE_ID", "MEETINGS", "DISTINCT_NPIS", "FIRST_DAY_VS_STAY", "LAST_DAY_VS_STAY"]
+    if visits is None or visits.empty:
+        return pd.DataFrame(columns=cols)
+    m = visits[_flag_series(visits["OFFICE_EM"]) & _flag_series(visits["IS_GREEN"])].copy()
+    if m.empty:
+        return pd.DataFrame(columns=cols)
+    m = m.sort_values(["EPISODE_ID", "SRVC_STRT_DT", "REND_NPI"], kind="mergesort")
+    m = m.drop_duplicates(["EPISODE_ID", "SRVC_STRT_DT", "REND_NPI"])
+    g = m.groupby("EPISODE_ID", sort=True)
+    out = pd.DataFrame({
+        "MEETINGS": g.size(),
+        "DISTINCT_NPIS": g["REND_NPI"].nunique(dropna=True),
+        "FIRST_DAY_VS_STAY": g["DAYS_VS_STAY_START"].min(),
+        "LAST_DAY_VS_STAY": g["DAYS_VS_STAY_START"].max(),
+    }).reset_index()
+    return out[cols]
+
+
 def postop_by_consult_bucket(summary):
     """Median postoperative allowed by pre-service consult-count bucket."""
     cols = ["CONSULT_BUCKET", "EPISODES", "MEDIAN_POSTOP_ALLOWED"]

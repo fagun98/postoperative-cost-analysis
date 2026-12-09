@@ -55,6 +55,44 @@ def show_relatedness_table(df, **kwargs):
     st.dataframe(styled, hide_index=True, column_config=money_config(df), **kwargs)
 
 
+VISIT_VIEW_COLS = [
+    "SRVC_STRT_DT", "PHASE", "DAYS_VS_STAY_START", "PROC_CD", "PLSRV_CD",
+    "DIAG1_CD", "DIAG1_DESC", "REND_NPI", "REND_PROV_NM", "BILL_TIN", "BILL_PROV_NM",
+    "ALLOWED", "OFFICE_EM", "RELATED", "PROVIDER",
+]
+VISIT_COLOR_STYLE = {
+    "Green": "background-color: #d4edda; color: #000000",
+    "Amber": "background-color: #fff3cd; color: #000000",
+    "Red": "background-color: #f8d7da; color: #000000",
+}
+VISIT_COLOR_CAPTION = (
+    "Green = surgery-related and not the index surgeon/org; "
+    "Amber = surgery-related, index surgeon/org; Red = unrelated. "
+    "Relatedness is a spine/neuro heuristic, not clinical adjudication."
+)
+
+
+def show_visit_table(df):
+    """Episode visit rows colored from VISIT_COLOR (column kept off the display)."""
+    if df is None or df.empty:
+        show_table(df)
+        return
+    colors = (
+        df["VISIT_COLOR"].astype(str).str.strip().reset_index(drop=True)
+        if "VISIT_COLOR" in df.columns else pd.Series([""] * len(df))
+    )
+    view = df[[c for c in VISIT_VIEW_COLS if c in df.columns]].reset_index(drop=True)
+
+    def _paint(row):
+        style = VISIT_COLOR_STYLE.get(str(colors.iloc[row.name]).strip(), "")
+        return [style] * len(row)
+
+    styled = view.style.apply(_paint, axis=1)
+    if "ALLOWED" in view.columns:
+        styled = styled.format({"ALLOWED": "${:,.2f}"}, na_rep="")
+    st.dataframe(styled, hide_index=True, column_config=money_config(view))
+
+
 def fmt_money(x):
     return f"${x:,.0f}" if pd.notna(x) else "n/a"
 
@@ -86,6 +124,9 @@ episodes = data["index_episodes"]
 followup = data["followup_claims"]
 sameday = data.get("sameday_claims", followup.iloc[0:0].copy())
 preservice_consults = data.get("preservice_consults", pd.DataFrame())
+episode_visits = data.get("episode_visits", pd.DataFrame())
+if episode_visits is None:
+    episode_visits = pd.DataFrame()
 _pre_cols = [
     "EPISODE_ID", "PRESERVICE_CONSULT_COUNT", "PRESERVICE_OTHER_SURGEON_COUNT",
     "PRESERVICE_MULTI_SURGEON",
@@ -269,6 +310,19 @@ with tab1:
         st.markdown("**Median postop allowed by consult-count bucket**")
         show_table(metrics.postop_by_consult_bucket(summary))
 
+    st.markdown("**Outside related office visits (John's filter, not pre-service)**")
+    outside = metrics.outside_office_meetings(episode_visits)
+    if len(outside):
+        outside = outside[outside["EPISODE_ID"].isin(set(summary["EPISODE_ID"]))]
+    if outside is None or outside.empty:
+        st.info("No outside related office visits for the selected episodes.")
+    else:
+        show_table(outside)
+    st.caption(
+        "These visits occur after surgery and are not pre-admission consults. "
+        "Each meeting is one service date plus rendering NPI."
+    )
+
 # ---------------- Tab 2: Drill Down ----------------
 with tab2:
     st.subheader("Episode timeline")
@@ -322,6 +376,42 @@ with tab2:
             "BILL_TIN", "DIAG1_CD", "DIAG1_DESC", "IS_OTHER_SURGEON",
         ]
         show_table(ep_meetings[[c for c in meet_cols if c in ep_meetings.columns]])
+
+    st.markdown("**All visits in pre-service extract (this episode)**")
+    if len(episode_visits) and "EPISODE_ID" in episode_visits.columns:
+        ep_visits = episode_visits[episode_visits["EPISODE_ID"] == ep_id]
+    else:
+        ep_visits = episode_visits.iloc[0:0] if episode_visits is not None else pd.DataFrame()
+    if ep_visits is None or ep_visits.empty:
+        st.info("This episode is not in the pre-service extract (E003, E006 are absent).")
+    else:
+        vrow = metrics.episode_visit_summary(ep_visits)
+        v = vrow.iloc[0] if len(vrow) else None
+        vc = st.columns(4)
+        vc[0].metric("Total visits", int(v["TOTAL_VISITS"]) if v is not None else 0)
+        vc[1].metric("Green visits", int(v["GREEN_VISITS"]) if v is not None else 0)
+        vc[2].metric("Green office meetings", int(v["GREEN_OFFICE_MEETINGS"]) if v is not None else 0)
+        vc[3].metric("Distinct green NPIs", int(v["GREEN_NPIS"]) if v is not None else 0)
+        phase_opts = ["Before stay", "During stay", "After discharge"]
+        phases = st.multiselect(
+            "Phase", phase_opts, default=phase_opts, key="visit_phase_filter",
+        )
+        vf = st.columns(3)
+        office_only = vf[0].checkbox("John office E&M filter only", key="visit_office_em_only")
+        related_only = vf[1].checkbox("Surgery-related only", key="visit_related_only")
+        other_only = vf[2].checkbox("Other provider only", key="visit_other_provider_only")
+        shown = ep_visits[ep_visits["PHASE"].isin(phases)] if len(ep_visits) else ep_visits
+        if office_only and "OFFICE_EM" in shown.columns:
+            shown = shown.loc[metrics._flag_series(shown["OFFICE_EM"]).to_numpy()]
+        if related_only and "RELATED" in shown.columns:
+            shown = shown.loc[metrics._flag_series(shown["RELATED"]).to_numpy()]
+        if other_only and "PROVIDER" in shown.columns:
+            shown = shown[shown["PROVIDER"] == "Other"]
+        if shown.empty:
+            st.info("No visits match the selected filters.")
+        else:
+            show_visit_table(shown)
+        st.caption(VISIT_COLOR_CAPTION)
 
     ep_events = ev[ev["EPISODE_ID"] == ep_id] if len(ev) else ev
     st.markdown("**Major follow-up events after discharge**")
@@ -417,5 +507,9 @@ with st.expander("Notes"):
         "One meeting = distinct (service date, rendering NPI). Other surgeons exclude INDEX_REND_NPI and the "
         "index BILL_TIN. Post-index office visits are not treated as pre-service.\n"
         f"- **Pre-service data caveat:** {config.PRESERVICE_DATA_CAVEAT}\n"
+        "- **Visit table colors:** Green = surgery-related and not the index surgeon or index org; "
+        "Amber = surgery-related, index surgeon or index org; Red = unrelated. "
+        "Relatedness is a spine/neuro heuristic, not clinical adjudication. "
+        "With episode-matched index dates, this extract has no visit rows before STAY_START.\n"
         "- **Backup branch:** `backup/main-2026-12-09` captures main before this feature landed."
     )

@@ -67,7 +67,9 @@ def attach_to_episodes(consults, episodes):
     """Attach office rows to pilot episodes using the pre-admission window.
 
     Join on member id. Keep a row only when service date is in
-    [STAY_START - lookback, STAY_START). Prefer same INDEX_SRVC_DT when present.
+    [STAY_START - lookback, STAY_START). When the sheet INDEX_SRVC_DT is
+    present it must equal the episode INDEX_SRVC_DT (no member-only fallback).
+    Rows with a null sheet index date still attach by member and window.
     """
     if consults is None or consults.empty or episodes is None or episodes.empty:
         return pd.DataFrame()
@@ -104,12 +106,9 @@ def attach_to_episodes(consults, episodes):
     if merged.empty:
         return merged.reset_index(drop=True)
 
-    date_match = merged["PRE_INDEX_SRVC_DT"].isna() | (
+    date_ok = merged["PRE_INDEX_SRVC_DT"].isna() | (
         merged["PRE_INDEX_SRVC_DT"] == merged["EP_INDEX_SRVC_DT"])
-    preferred = merged[date_match]
-    if len(preferred):
-        merged = preferred
-
+    merged = merged.loc[date_ok]
     return merged.reset_index(drop=True)
 
 
@@ -174,3 +173,117 @@ def build_preservice(episodes, path=config.PRESERVICE_OFFICE_CSV):
     meetings = build_meetings(attached)
     agg = aggregate_preservice(episodes, meetings)
     return {"preservice_consults": meetings, "preservice_summary": agg}
+
+
+VISIT_COLS = [
+    "EPISODE_ID", "SRVC_STRT_DT", "PHASE", "DAYS_VS_STAY_START", "PROC_CD", "PLSRV_CD",
+    "DIAG1_CD", "DIAG1_DESC", "REND_NPI", "REND_PROV_NM", "BILL_TIN", "BILL_PROV_NM",
+    "ALLOWED", "OFFICE_EM", "RELATED", "PROVIDER", "IS_GREEN", "VISIT_COLOR",
+]
+
+
+def _text_series(df, col):
+    if col not in df.columns:
+        return pd.Series(pd.NA, index=df.index, dtype="string")
+    return df[col].astype("string").str.strip()
+
+
+def _provider_series(rend_npi, index_npi, bill_tin, index_tin):
+    """Index surgeon if NPIs match, else Index org if both TINs match, else Other."""
+    rend = rend_npi.astype("string").str.strip()
+    idxn = index_npi.astype("string").str.strip()
+    tin = bill_tin.astype("string").str.strip()
+    itin = index_tin.astype("string").str.strip()
+    same_surgeon = rend.notna() & idxn.notna() & (rend != "") & (idxn != "") & (rend == idxn)
+    same_org = tin.notna() & itin.notna() & (tin != "") & (itin != "") & (tin == itin)
+    provider = pd.Series("Other", index=rend.index, dtype="object")
+    provider = provider.mask(same_org, "Index org")
+    provider = provider.mask(same_surgeon, "Index surgeon")
+    return provider
+
+
+def build_episode_visits(episodes, path=config.PRESERVICE_ALL_CSV):
+    """All pre-service-extract rows for pilot episodes, matched on id and index date.
+
+    PHASE is relative to the index stay. OFFICE_EM is John's CPT/POS filter.
+    RELATED uses the spine/neuro procedure list or diagnosis heuristic.
+    Green visits are related and billed by someone other than the index surgeon or org.
+    """
+    raw = load_office_consults(path)
+    if raw is None or raw.empty or episodes is None or episodes.empty:
+        return pd.DataFrame(columns=VISIT_COLS)
+    if "INDEX_SRVC_DT" not in raw.columns or "SRVC_STRT_DT" not in raw.columns:
+        return pd.DataFrame(columns=VISIT_COLS)
+
+    ep = episodes.copy()
+    ep["id"] = _norm_id(ep["id"])
+    ep["STAY_START"] = pd.to_datetime(ep["STAY_START"]).dt.normalize()
+    ep["STAY_END"] = pd.to_datetime(ep["STAY_END"]).dt.normalize()
+    ep["EP_INDEX_SRVC_DT"] = pd.to_datetime(ep["INDEX_SRVC_DT"]).dt.normalize()
+    ep = ep[[
+        "EPISODE_ID", "id", "STAY_START", "STAY_END", "EP_INDEX_SRVC_DT",
+        "INDEX_REND_NPI", "BILL_TIN", "INDEX_DIAG1_CD",
+    ]].drop_duplicates("EPISODE_ID")
+    ep = ep.rename(columns={"BILL_TIN": "INDEX_BILL_TIN"})
+
+    c = raw.copy()
+    c["id"] = _norm_id(c["id"])
+    c["SRVC_STRT_DT"] = pd.to_datetime(c["SRVC_STRT_DT"]).dt.normalize()
+    c["PRE_INDEX_SRVC_DT"] = pd.to_datetime(c["INDEX_SRVC_DT"]).dt.normalize()
+
+    merged = c.merge(ep, on="id", how="inner")
+    merged = merged[
+        merged["PRE_INDEX_SRVC_DT"].notna()
+        & (merged["PRE_INDEX_SRVC_DT"] == merged["EP_INDEX_SRVC_DT"])
+    ]
+    if merged.empty:
+        return pd.DataFrame(columns=VISIT_COLS)
+
+    srvc = merged["SRVC_STRT_DT"]
+    phase = pd.Series(pd.NA, index=merged.index, dtype="object")
+    phase = phase.mask(srvc < merged["STAY_START"], "Before stay")
+    phase = phase.mask(srvc.between(merged["STAY_START"], merged["STAY_END"]), "During stay")
+    phase = phase.mask(srvc > merged["STAY_END"], "After discharge")
+    merged["PHASE"] = phase
+    merged["DAYS_VS_STAY_START"] = (srvc - merged["STAY_START"]).dt.days.astype("Int64")
+
+    if "COV_ALLW_CONTR_AMT" in merged.columns:
+        merged["ALLOWED"] = pd.to_numeric(merged["COV_ALLW_CONTR_AMT"], errors="coerce")
+    else:
+        merged["ALLOWED"] = pd.NA
+
+    proc = _text_series(merged, "PROC_CD")
+    pos = _text_series(merged, "PLSRV_CD")
+    merged["PROC_CD"] = proc
+    merged["PLSRV_CD"] = pos
+    merged["OFFICE_EM"] = proc.isin(config.PRESERVICE_EM_CPTS) & pos.isin(config.PRESERVICE_POS_CODES)
+
+    related_proc = proc.isin(config.RELATED_PROC_CODES)
+    related_diag = [
+        _surgery_related_diag(d, i)
+        for d, i in zip(merged.get("DIAG1_CD", pd.Series(pd.NA, index=merged.index)),
+                        merged["INDEX_DIAG1_CD"])
+    ]
+    merged["RELATED"] = (related_proc.to_numpy() | pd.Series(related_diag, index=merged.index).to_numpy())
+
+    merged["PROVIDER"] = _provider_series(
+        _text_series(merged, "REND_NPI"),
+        merged["INDEX_REND_NPI"],
+        _text_series(merged, "BILL_TIN"),
+        merged["INDEX_BILL_TIN"],
+    )
+    merged["IS_GREEN"] = merged["RELATED"] & (merged["PROVIDER"] == "Other")
+    merged["VISIT_COLOR"] = "Red"
+    merged.loc[merged["RELATED"] & (merged["PROVIDER"] != "Other"), "VISIT_COLOR"] = "Amber"
+    merged.loc[merged["IS_GREEN"], "VISIT_COLOR"] = "Green"
+    merged["OFFICE_EM"] = merged["OFFICE_EM"].astype(bool)
+    merged["RELATED"] = merged["RELATED"].astype(bool)
+    merged["IS_GREEN"] = merged["IS_GREEN"].astype(bool)
+
+    for col in VISIT_COLS:
+        if col not in merged.columns:
+            merged[col] = pd.NA
+    out = merged[VISIT_COLS].sort_values(
+        ["EPISODE_ID", "SRVC_STRT_DT"], kind="mergesort"
+    ).reset_index(drop=True)
+    return out

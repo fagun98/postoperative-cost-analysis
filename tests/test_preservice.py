@@ -2,7 +2,7 @@
 import pandas as pd
 import pytest
 
-from src import config, episodes, preprocess, preservice
+from src import config, episodes, metrics, preprocess, preservice
 
 
 @pytest.fixture(scope="module")
@@ -164,3 +164,172 @@ def test_preservice_metrics_helpers():
     buckets = m.postop_by_consult_bucket(summary)
     assert list(buckets["CONSULT_BUCKET"]) == ["0", "1", "2+"]
     assert buckets.loc[buckets["CONSULT_BUCKET"] == "2+", "MEDIAN_POSTOP_ALLOWED"].iloc[0] == 3000.0
+
+
+def test_nonmatching_index_date_is_dropped():
+    """A populated sheet index date must match. There is no member-only fallback."""
+    episodes_df = pd.DataFrame([_episode_row()])
+    consults = pd.DataFrame([
+        _consult_row(
+            SRVC_STRT_DT=pd.Timestamp("2026-03-01"),
+            INDEX_SRVC_DT=pd.Timestamp("2026-01-01"),
+        ),
+    ])
+    attached = preservice.attach_to_episodes(consults, episodes_df)
+    assert attached.empty
+
+
+def test_index_date_blocks_cross_episode_leakage(tmp_path):
+    """Rows tagged with episode B's index date stay on B, including the visit table."""
+    episodes_df = pd.DataFrame([
+        _episode_row(
+            EPISODE_ID="E00A",
+            INDEX_SRVC_DT=pd.Timestamp("2026-01-15"),
+            STAY_START=pd.Timestamp("2026-01-15"),
+            STAY_END=pd.Timestamp("2026-01-18"),
+        ),
+        _episode_row(
+            EPISODE_ID="E00B",
+            INDEX_SRVC_DT=pd.Timestamp("2026-06-01"),
+            STAY_START=pd.Timestamp("2026-06-01"),
+            STAY_END=pd.Timestamp("2026-06-04"),
+            INDEX_REND_NPI="999",
+            BILL_TIN="TIN-Z",
+        ),
+    ])
+    # 2026-01-01 is inside both pre-admission windows, but the sheet date is B's.
+    # 2025-12-20 matches A. A null sheet date still attaches by member + window.
+    consults = pd.DataFrame([
+        _consult_row(
+            SRVC_STRT_DT=pd.Timestamp("2026-01-01"),
+            INDEX_SRVC_DT=pd.Timestamp("2026-06-01"),
+            REND_NPI="222",
+        ),
+        _consult_row(
+            SRVC_STRT_DT=pd.Timestamp("2025-12-20"),
+            INDEX_SRVC_DT=pd.Timestamp("2026-01-15"),
+            REND_NPI="333",
+        ),
+        _consult_row(
+            SRVC_STRT_DT=pd.Timestamp("2025-12-01"),
+            INDEX_SRVC_DT=pd.NaT,
+            REND_NPI="444",
+        ),
+    ])
+    attached = preservice.attach_to_episodes(consults, episodes_df)
+    by_npi = attached.groupby("EPISODE_ID")["REND_NPI"].apply(lambda s: set(s.astype(str)))
+    assert set(by_npi["E00B"]) == {"222"}
+    assert "222" not in set(by_npi.get("E00A", []))
+    assert set(by_npi["E00A"]) == {"333", "444"}
+
+    csv = tmp_path / "all_visits.csv"
+    pd.DataFrame([
+        _consult_row(
+            SRVC_STRT_DT=pd.Timestamp("2026-01-20"),
+            INDEX_SRVC_DT=pd.Timestamp("2026-06-01"),
+            REND_NPI="222",
+            COV_ALLW_CONTR_AMT="10.00",
+        ),
+        _consult_row(
+            SRVC_STRT_DT=pd.Timestamp("2026-01-16"),
+            INDEX_SRVC_DT=pd.Timestamp("2026-01-15"),
+            REND_NPI="333",
+            COV_ALLW_CONTR_AMT="12.50",
+        ),
+        _consult_row(
+            SRVC_STRT_DT=pd.Timestamp("2026-01-16"),
+            INDEX_SRVC_DT=pd.NaT,
+            REND_NPI="777",
+            COV_ALLW_CONTR_AMT="1.00",
+        ),
+    ]).to_csv(csv, index=False)
+    visits = preservice.build_episode_visits(episodes_df, path=csv)
+    assert set(visits.loc[visits["EPISODE_ID"] == "E00B", "REND_NPI"].astype(str)) == {"222"}
+    assert set(visits.loc[visits["EPISODE_ID"] == "E00A", "REND_NPI"].astype(str)) == {"333"}
+    assert "777" not in set(visits["REND_NPI"].astype(str))
+    assert len(visits) == 2
+
+
+def test_visit_phase_boundaries(tmp_path):
+    episodes_df = pd.DataFrame([_episode_row(STAY_END=pd.Timestamp("2026-04-15"))])
+    rows = [
+        _consult_row(SRVC_STRT_DT=pd.Timestamp("2026-04-09"), PROC_CD="99213"),
+        _consult_row(SRVC_STRT_DT=pd.Timestamp("2026-04-10"), PROC_CD="99213"),
+        _consult_row(SRVC_STRT_DT=pd.Timestamp("2026-04-15"), PROC_CD="99214"),
+        _consult_row(SRVC_STRT_DT=pd.Timestamp("2026-04-16"), PROC_CD="99215"),
+    ]
+    csv = tmp_path / "phases.csv"
+    pd.DataFrame(rows).to_csv(csv, index=False)
+    visits = preservice.build_episode_visits(episodes_df, path=csv)
+    got = {
+        d.strftime("%Y-%m-%d"): (phase, int(days))
+        for d, phase, days in zip(visits["SRVC_STRT_DT"], visits["PHASE"], visits["DAYS_VS_STAY_START"])
+    }
+    assert got["2026-04-09"] == ("Before stay", -1)
+    assert got["2026-04-10"] == ("During stay", 0)
+    assert got["2026-04-15"] == ("During stay", 5)
+    assert got["2026-04-16"] == ("After discharge", 6)
+
+
+def test_visit_color_and_meeting_counts(tmp_path):
+    episodes_df = pd.DataFrame([_episode_row(STAY_END=pd.Timestamp("2026-04-12"))])
+    rows = [
+        _consult_row(SRVC_STRT_DT=pd.Timestamp("2026-04-11"), REND_NPI="222", BILL_TIN="TIN-B",
+                     DIAG1_CD="D320", PROC_CD="99214", PLSRV_CD="11"),
+        _consult_row(SRVC_STRT_DT=pd.Timestamp("2026-04-11"), REND_NPI="222", BILL_TIN="TIN-B",
+                     DIAG1_CD="D320", PROC_CD="99213", PLSRV_CD="11"),  # same green meeting
+        _consult_row(SRVC_STRT_DT=pd.Timestamp("2026-04-11"), REND_NPI="111", BILL_TIN="TIN-X",
+                     DIAG1_CD="M5412", PROC_CD="99213", PLSRV_CD="11"),
+        _consult_row(SRVC_STRT_DT=pd.Timestamp("2026-04-12"), REND_NPI="333", BILL_TIN="TIN-A",
+                     DIAG1_CD="D320", PROC_CD="99212", PLSRV_CD="11"),
+        _consult_row(SRVC_STRT_DT=pd.Timestamp("2026-04-20"), REND_NPI="444", BILL_TIN="TIN-C",
+                     DIAG1_CD="J189", PROC_CD="80053", PLSRV_CD="11"),
+        _consult_row(SRVC_STRT_DT=pd.Timestamp("2026-05-01"), REND_NPI="555", BILL_TIN="TIN-D",
+                     DIAG1_CD="J189", PROC_CD="63030", PLSRV_CD="21"),
+    ]
+    csv = tmp_path / "colors.csv"
+    pd.DataFrame(rows).to_csv(csv, index=False)
+    visits = preservice.build_episode_visits(episodes_df, path=csv)
+
+    def color_for(npi):
+        hit = visits[visits["REND_NPI"].astype(str) == npi].iloc[0]
+        return hit["PROVIDER"], hit["VISIT_COLOR"], bool(hit["IS_GREEN"]), bool(hit["RELATED"])
+
+    assert color_for("222") == ("Other", "Green", True, True)
+    assert color_for("111") == ("Index surgeon", "Amber", False, True)
+    assert color_for("333") == ("Index org", "Amber", False, True)
+    assert color_for("444") == ("Other", "Red", False, False)
+    assert color_for("555") == ("Other", "Green", True, True)
+    assert bool(visits.loc[visits["REND_NPI"].astype(str) == "555", "OFFICE_EM"].iloc[0]) is False
+
+    summary = metrics.episode_visit_summary(visits).iloc[0]
+    assert int(summary["TOTAL_VISITS"]) == 6
+    assert int(summary["GREEN_VISITS"]) == 3
+    assert int(summary["GREEN_OFFICE_MEETINGS"]) == 1
+    assert int(summary["GREEN_NPIS"]) == 2
+
+    outside = metrics.outside_office_meetings(visits)
+    assert int(outside.iloc[0]["MEETINGS"]) == 1
+    assert int(outside.iloc[0]["DISTINCT_NPIS"]) == 1
+    assert int(outside.iloc[0]["FIRST_DAY_VS_STAY"]) == 1
+
+    assert metrics.episode_visit_summary(pd.DataFrame()).empty
+    assert list(metrics.episode_visit_summary(None).columns) == [
+        "EPISODE_ID", "TOTAL_VISITS", "GREEN_VISITS", "GREEN_OFFICE_MEETINGS", "GREEN_NPIS",
+    ]
+    assert metrics.outside_office_meetings(pd.DataFrame()).empty
+    assert metrics.outside_office_meetings(None).empty
+
+
+def test_real_episode_visits_and_outside_office_meetings(built):
+    _, o = built
+    visits = o["episode_visits"]
+    assert (visits["PHASE"] == "Before stay").sum() == 0
+    assert set(visits["PHASE"]) <= {"During stay", "After discharge"}
+    present = set(visits["EPISODE_ID"].astype(str))
+    pilot = set(o["index_episodes"]["EPISODE_ID"].astype(str))
+    assert present == pilot - {"E003", "E006"}
+    outside = metrics.outside_office_meetings(visits)
+    assert set(outside["EPISODE_ID"].astype(str)) == {"E005", "E013", "E014", "E015"}
+    assert int(outside["MEETINGS"].sum()) == 8
+    assert int(outside.set_index("EPISODE_ID").loc["E015", "MEETINGS"]) == 5
