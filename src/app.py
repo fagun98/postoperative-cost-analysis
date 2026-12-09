@@ -397,7 +397,7 @@ with tab2:
             "Phase", phase_opts, default=phase_opts, key="visit_phase_filter",
         )
         vf = st.columns(3)
-        office_only = vf[0].checkbox("John office E&M filter only", key="visit_office_em_only")
+        office_only = vf[0].checkbox("E&M only", key="visit_office_em_only")
         related_only = vf[1].checkbox("Surgery-related only", key="visit_related_only")
         other_only = vf[2].checkbox("Other provider only", key="visit_other_provider_only")
         shown = ep_visits[ep_visits["PHASE"].isin(phases)] if len(ep_visits) else ep_visits
